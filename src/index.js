@@ -187,20 +187,30 @@ async function handleCreateOrder(env, request, origin) {
   return json({ inv: order.inv, pay_url: pay.checkout_url });
 }
 
+/** Masih diproses supplier → cek ulang dengan jeda aman per supplier (simulasi: setiap kali). true = sudah dicek */
+async function recheck(env, order) {
+  const sup = getSupplier(env);
+  if (!(order.status === "PROCESSING" && order.vip_trxid && (sup.isMock(env) || now() - order.checked_at > sup.pollMs))) return false;
+  try {
+    await updateOrder(env, order.inv, { checked_at: now() }); // kunci dulu supaya permintaan paralel tidak ikut mengecek
+    const r = await sup.status(env, order);
+    if (r.status !== "PROCESSING") await updateOrder(env, order.inv, { status: r.status, note: r.status === "FAILED" ? failNote(r.note) : r.note || order.note }, "PROCESSING");
+  } catch (e) { console.error(`Cek status ${order.inv} gagal: ${e.message}`); /* coba lagi nanti */ }
+  return true;
+}
+
 async function handleStatus(env, inv) {
   let order = await getOrder(env, inv);
   if (!order) throw new HttpError(404, "Invoice tidak ditemukan");
-  // Masih diproses supplier → cek ulang dengan jeda aman per supplier (simulasi: setiap kali)
-  const sup = getSupplier(env);
-  if (order.status === "PROCESSING" && order.vip_trxid && (sup.isMock(env) || now() - order.checked_at > sup.pollMs)) {
-    try {
-      await updateOrder(env, inv, { checked_at: now() }); // kunci dulu supaya permintaan paralel tidak ikut mengecek
-      const r = await sup.status(env, order);
-      if (r.status !== "PROCESSING") await updateOrder(env, inv, { status: r.status, note: r.status === "FAILED" ? failNote(r.note) : r.note || order.note }, "PROCESSING");
-      order = await getOrder(env, inv);
-    } catch { /* coba lagi di permintaan berikutnya */ }
-  }
+  if (await recheck(env, order)) order = await getOrder(env, inv);
   return json(publicOrder(order));
+}
+
+/** Tugas berkala: cek pesanan yang masih diproses walau pembeli sudah menutup halaman (maks. 3 hari ke belakang) */
+async function checkPending(env) {
+  const since = now() - 3 * 24 * 3600 * 1000;
+  const { results } = await env.DB.prepare("SELECT * FROM orders WHERE status = 'PROCESSING' AND vip_trxid IS NOT NULL AND vip_trxid != '' AND created_at > ? ORDER BY checked_at LIMIT 10").bind(since).all();
+  for (const order of results || []) await recheck(env, order);
 }
 
 /** Status pembayaran dari callback gateway → lunas / kedaluwarsa */
@@ -295,5 +305,10 @@ export default {
       console.error(e);
       return json({ error: "Terjadi kesalahan di server, coba lagi sebentar lagi" }, 500);
     }
+  },
+
+  /** Dipanggil berkala (server/node.mjs setiap menit, atau Cron Trigger di Cloudflare) */
+  async scheduled(event, env) {
+    try { await checkPending(env); } catch (e) { console.error(e); }
   },
 };

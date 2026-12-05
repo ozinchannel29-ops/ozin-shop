@@ -137,13 +137,15 @@ export const digiflazz = {
     if (isMock(env) || !env.DIGIFLAZZ_WEBHOOK_SECRET) return null;
     const raw = await request.text();
     const sameText = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
-    const sig = request.headers.get("X-Hub-Signature");
+    const sig = (request.headers.get("X-Hub-Signature") || "").trim();
+    // Alasan penolakan dicatat ke log (tanpa isi secret) supaya salah setel webhook mudah dilacak
+    const reject = (why) => { console.warn(`Callback Digiflazz ditolak: ${why} (event=${request.headers.get("X-Digiflazz-Event") || "-"}, body ${raw.length} byte, sig=${sig.slice(0, 9) || "-"}…)`); return null; };
     if (!sig) {
       // Ping uji dari dashboard Digiflazz: tanpa tanda tangan, tapi membawa hook_id + secret milik kita. Tidak mengubah data.
-      let p; try { p = JSON.parse(raw); } catch { return null; }
-      return p?.hook_id && p?.hook?.secret && sameText(p.hook.secret, env.DIGIFLAZZ_WEBHOOK_SECRET) ? { ping: true } : null;
+      let p; try { p = JSON.parse(raw); } catch { return reject("tanpa tanda tangan & bukan JSON"); }
+      return p?.hook_id && p?.hook?.secret && sameText(p.hook.secret, env.DIGIFLAZZ_WEBHOOK_SECRET) ? { ping: true } : reject("tanpa tanda tangan & secret ping tidak cocok");
     }
-    if (!sameText(sig, "sha1=" + createHmac("sha1", env.DIGIFLAZZ_WEBHOOK_SECRET).update(raw).digest("hex"))) return null;
+    if (!sameText(sig.toLowerCase(), "sha1=" + createHmac("sha1", env.DIGIFLAZZ_WEBHOOK_SECRET).update(raw).digest("hex"))) return reject("tanda tangan tidak cocok (secret di server ≠ secret di dashboard Digiflazz?)");
     const d = JSON.parse(raw).data || {};
     return { trxid: String(d.ref_id || ""), status: mapStatus(d.status), note: noteOf(d) };
   },

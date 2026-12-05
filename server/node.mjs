@@ -129,3 +129,11 @@ http.createServer(async (req, res) => {
 }).listen(Number(env.PORT) || 3001, env.HOST || "127.0.0.1", () => {
   console.log(`Jean Shop jalan di http://${env.HOST || "127.0.0.1"}:${env.PORT || 3001}  (Digiflazz + Tripay, database: ${relative(ROOT, dbPath)})`);
 });
+
+// Tugas berkala: cek status pesanan yang masih diproses supplier (pengganti callback yang terlewat)
+let busy = false;
+setInterval(async () => {
+  if (busy || !app.scheduled) return;
+  busy = true;
+  try { await app.scheduled({ scheduledTime: Date.now() }, env); } finally { busy = false; }
+}, 60_000).unref();
